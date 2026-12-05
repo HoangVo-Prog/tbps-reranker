@@ -152,17 +152,29 @@ def log_architecture(model,args,logger):
     from utils.gradient_monitor import parameter_groups
     total=sum(p.numel() for p in model.parameters())
     trainable=sum(p.numel() for p in model.parameters() if p.requires_grad)
-    bb=sum(p.numel() for p in model.backbone.parameters() if p.requires_grad)
-    logger.info('Backbone: CLIP %s; Active components: %s; freeze=%s; mode=%s; loss=%s; normalization=%s',
-                args.pretrain_choice,','.join(args.gallery_components),args.freeze_backbone,
-                args.gallery_train_mode,args.gallery_loss_mode,args.score_norm)
-    logger.info('Total params=%d, trainable=%d, trainable backbone=%d, frozen backbone=%d, trainable gallery=%d',
-                total,trainable,bb,sum(p.numel() for p in model.backbone.parameters())-bb,trainable-bb)
+    bsize=args.gallery_query_batch_size if args.gallery_train_mode=='full' else args.episode_query_batch_size
+    lines=['==================== TRAINING SUMMARY ====================',
+           f'Backbone: CLIP {args.pretrain_choice}; Dataset: {args.dataset_name}',
+           f'Components: {",".join(args.gallery_components)}; freeze={args.freeze_backbone}; mode={args.gallery_train_mode}',
+           f'Loss mode: {args.gallery_loss_mode}; score norm: {args.score_norm}',
+           f'{"Module":<22} {"Total params":>15} {"Trainable":>15}  Status',
+           '-'*62]
     for name,params in parameter_groups(model).items():
-        logger.info('%s params=%d (trainable=%d)',name,sum(p.numel() for p in params),
-                    sum(p.numel() for p in params if p.requires_grad))
-    logger.info('Loss weights ITC=%g gallery=%g; LR backbone=%g gallery=%g; selection=max R1 across gallery weights %s',
-                args.itc_loss_weight,args.gallery_loss_weight,args.lr,args.gallery_lr,args.gallery_weights)
+        n=sum(p.numel() for p in params)
+        t=sum(p.numel() for p in params if p.requires_grad)
+        status='DISABLED' if not n else ('FROZEN' if not t else ('ACTIVE' if t==n else 'PARTIAL'))
+        lines.append(f'{name:<22} {n:>15,} {t:>15,}  {status}')
+    lines.extend(['-'*62,f'{"Total":<22} {total:>15,} {trainable:>15,}',
+                  f'Loss weights: ITC={args.itc_loss_weight:g} Gallery={args.gallery_loss_weight:g}',
+                  f'Learning rates: Backbone={args.lr:g} Gallery={args.gallery_lr:g}',
+                  f'Selection: max R1 across gallery weights {args.gallery_weights}',
+                  f'Query batch: {bsize}; Log period: {args.log_period}; Gradient log: {args.log_gallery_grad} (same as loss log)'])
+    if args.log_gallery_grad:
+        lines.extend(['Grad fields: g/w/t = raw gallery/weighted gallery/total L2 (pre-clip); mean/max = raw gallery abs.',
+                      'n/z/m = non-null/zero/missing parameter tensors; zero is a subset of non-null.',
+                      'A zero shared-head bias gradient can be expected with raw softmax CE or shift-invariant normalization.'])
+    lines.append('==========================================================')
+    logger.info('\n%s','\n'.join(lines))
     logger.info('Resolved configuration: %s',vars(args))
 
 
@@ -197,14 +209,13 @@ def training_step(model,optimizer,q,v,ctx,positive_mask,args,monitor,step,do_log
     optimizer.zero_grad(set_to_none=True)
     isolated=monitor.isolated(raw,g) if do_log else None
     total.backward()
-    if do_log:
-        monitor.report(isolated,raw,args.gallery_loss_weight,step)
+    grad_summary=monitor.report(isolated,raw,args.gallery_loss_weight,step) if do_log else None
     torch.nn.utils.clip_grad_norm_(model.parameters(),args.gallery_grad_clip if args.gallery_grad_clip>0 else float('inf'),error_if_nonfinite=True)
     optimizer.step()
     return dict(gallery_loss=raw.item(),weighted_gallery_loss=weighted.item(),
                 itc_loss=f'{itc.item():.6f}' if itc is not None else 'disabled',
                 weighted_itc_loss=f'{(args.itc_loss_weight*itc).item():.6f}' if itc is not None else 'disabled',
-                total=total.item())
+                total=total.item(),grad_summary=grad_summary)
 
 
 def train_gallery(args,overrides):
@@ -300,13 +311,15 @@ def train_gallery(args,overrides):
             ctx=full_ctx if args.freeze_backbone and args.gallery_train_mode=='full' else build_context(v,args,args.gallery_components)
             mask=(qp[query_idx,None]==ip[gallery_idx][None,:]).to(device)
             step+=1
-            do_log=args.log_gallery_grad and step%args.gallery_grad_log_period==0
+            log_step=step%args.log_period==0 or step==1
+            do_log=args.log_gallery_grad and log_step
             values=training_step(model,optimizer,q,v,ctx,mask,args,monitor,step,do_log,
                                  q_raw=q_raw,v_raw=v_raw,paired_local=paired_local.to(device))
-            if step%args.log_period==0 or step==1:
-                logger.info('Epoch %d step %d: gallery_loss=%.6f weighted_gallery_loss=%.6f itc_loss=%s weighted_itc_loss=%s total=%.6f',
+            if log_step:
+                suffix=' | grad: '+values['grad_summary'] if do_log else ''
+                logger.info('Epoch %d step %d | gallery_loss=%.6f weighted_gallery_loss=%.6f itc_loss=%s weighted_itc_loss=%s total=%.6f%s',
                             epoch,step,values['gallery_loss'],values['weighted_gallery_loss'],
-                            values['itc_loss'],values['weighted_itc_loss'],values['total'])
+                            values['itc_loss'],values['weighted_itc_loss'],values['total'],suffix)
         scheduler.step()
         logger.info('Epoch %d training time %.3fs',epoch,time.monotonic()-epoch_start)
         improved=False

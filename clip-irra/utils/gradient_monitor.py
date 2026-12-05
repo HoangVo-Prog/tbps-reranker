@@ -43,41 +43,38 @@ class GradientMonitor:
         self.logger=logger
         self.streak={}
         self.missing_streak={}
+        self.score_summary=''
 
     def isolated(self, loss, scores):
         params=[p for p in self.model.parameters() if p.requires_grad]
         grad=torch.autograd.grad(loss,params+[scores],allow_unused=True,retain_graph=True)
         if grad[-1] is not None and not torch.isfinite(grad[-1]).all():
             raise FloatingPointError('Nonfinite score gradient')
-        self.logger.info('gallery score variance=%.6g, score grad L2=%.6g',
-                         scores.detach().float().var(-1,unbiased=False).mean().item(),
-                         grad[-1].float().norm().item() if grad[-1] is not None else 0.)
+        variance=scores.detach().float().var(-1,unbiased=False).mean().item()
+        score_l2=grad[-1].float().norm().item() if grad[-1] is not None else 0.
+        self.score_summary=f'score_var={variance:.3e} score_grad={score_l2:.3e}'
         return {id(p):g for p,g in zip(params,grad[:-1])}
 
     def report(self, isolated, raw_loss, weight, step):
+        """Return dynamic diagnostics for the loss record; never print a separate table."""
         total={id(p):p.grad for p in self.model.parameters() if p.requires_grad}
-        self.logger.info('[Gallery Gradients] step=%d gallery_loss=%.6f weighted_gallery_loss=%.6f',
-                         step,raw_loss.item(),weight*raw_loss.item())
-        self.logger.info('%-19s %12s %12s %12s %12s %12s %12s %s', 'Module','Params','GalleryL2','WeightedL2','TotalL2','MeanAbs','MaxAbs','NonNull/Zero/Missing')
+        parts=[self.score_summary] if self.score_summary else []
+        labels={'Shared gallery':'Shared','Overall gallery':'Gallery',
+                'Image encoder':'ImgEnc','Text encoder':'TxtEnc',
+                'Image projection':'ImgProj','Text projection':'TxtProj'}
         for name,params in self.groups.items():
-            if not params:
-                self.logger.info('%-19s DISABLED',name)
-                continue
-            trainable=sum(p.numel() for p in params if p.requires_grad)
-            if not trainable:
-                self.logger.info('%-19s FROZEN (%s params)',name,sum(p.numel() for p in params))
+            if not any(p.requires_grad for p in params):
                 continue
             g=statistics(params,isolated); t=statistics(params,total)
-            self.logger.info('%-19s %12d %12.3e %12.3e %12.3e %12.3e %12.3e %d/%d/%d (total %d/%d/%d)',
-                             name,trainable,g['l2'],abs(weight)*g['l2'],t['l2'],g['mean'],g['maximum'],
-                             g['nonnull'],g['zero'],g['missing'],t['nonnull'],t['zero'],t['missing'])
-            if weight==0:
-                self.logger.info('%s: gallery loss intentionally disabled',name)
-            else:
+            parts.append(f"{labels.get(name,name)}[g/w/t={g['l2']:.3e}/{abs(weight)*g['l2']:.3e}/{t['l2']:.3e};"
+                         f"mean/max={g['mean']:.3e}/{g['maximum']:.3e};"
+                         f"n/z/m={g['nonnull']}/{g['zero']}/{g['missing']};"
+                         f"total_n/z/m={t['nonnull']}/{t['zero']}/{t['missing']}]")
+            if weight!=0:
                 self.streak[name]=self.streak.get(name,0)+1 if g['l2']==0 else 0
                 self.missing_streak[name]=self.missing_streak.get(name,0)+1 if g['missing'] else 0
                 if self.streak[name]>=3:
-                    self.logger.warning('%s: no gallery gradient for %d logged steps; check degenerate context, initialization or score invariance',name,self.streak[name])
+                    parts.append(f'WARN({labels.get(name,name)}: zero gallery gradient for {self.streak[name]} logged steps)')
                 if self.missing_streak[name]>=3:
-                    self.logger.warning('%s: missing gallery gradients for %d logged steps; empty evidence sets can intentionally bypass edge modules',name,self.missing_streak[name])
-        self.logger.info('A zero shared-head bias gradient is expected with raw softmax CE or shift-invariant zscore/minmax normalization; near-zero initial corrections may also yield small gradients.')
+                    parts.append(f'WARN({labels.get(name,name)}: missing gallery gradients for {self.missing_streak[name]} logged steps)')
+        return ' '.join(parts)

@@ -290,12 +290,16 @@ stale detached cache; joint eval re-encodes each epoch.
 
 `--log_gallery_grad` calls `torch.autograd.grad` on the **unweighted gallery
 loss**, with `retain_graph=True` and `allow_unused=True`; it then separately
-performs one total-loss backward/optimizer update. Reports unweighted and
-weighted gradient L2, total gradient L2, mean/max absolute gradient and
-nonnull/zero/missing tensor counts for active components, shared head/adapter,
-image/text encoders/projections and overall gallery. No gradient report is
-collected on other iterations. Logging and nonfinite checks precede clipping.
-Frozen/disabled groups are labeled; repeated missing or zero gradients warn.
+performs one total-loss backward/optimizer update. Diagnostics are appended to
+exactly the same loss record (global step 1 and multiples of `--log_period`).
+The compact fields retain raw/weighted gallery L2, total gradient L2, mean/max
+absolute gradient and nonnull/zero/missing counts, plus score diagnostics.
+Only trainable groups appear in step records; frozen/disabled groups and the
+field legend appear once in the training summary. No diagnostic backward is
+performed on other steps. All gradient statistics are measured before clipping.
+Repeated missing or zero gradients are flagged in the same step record.
+`--gallery_grad_log_period` is accepted for legacy CLI/YAML compatibility but
+has no independent effect.
 A shared output bias has no effect on raw softmax CE or shift-invariant normalization;
 empty neighborhoods can intentionally bypass B edge modules. A small initial
 head can yield small but useful gradients. No mixed-precision GradScaler is
@@ -355,7 +359,8 @@ comma-separated strings or YAML lists for component/weight arrays.
 | `gallery_cache_dir` | `.gallery_cache` |
 | `gallery_grad_clip` | 1.0 (0 disables clipping; checks still run) |
 | `log_gallery_grad` / `no_log_gallery_grad` | false |
-| `gallery_grad_log_period` | 100 |
+| `log_period` | 100 (loss and gradient records) |
+| `gallery_grad_log_period` | deprecated; mirrors `log_period` |
 | `gallery_activation_checkpoint` / `no_gallery_activation_checkpoint` | true |
 | `gallery_device` | `cuda` (or `cpu`; baseline train still uses original CUDA path) |
 

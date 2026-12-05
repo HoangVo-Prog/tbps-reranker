@@ -199,7 +199,12 @@ class GalleryTests(unittest.TestCase):
             extra=model.scorer.head.weight.square().sum()
             total=2*raw+extra; total.backward()
             torch.testing.assert_close(model.scorer.head.weight.grad,2*expected+2*model.scorer.head.weight)
-            monitor.report(isolated,raw,2,1)
+            summary=monitor.report(isolated,raw,2,1)
+            self.assertIn('score_var=',summary)
+            self.assertIn('Gallery[g/w/t=',summary)
+            self.assertIn('total_n/z/m=',summary)
+            self.assertNotIn('FROZEN',summary)
+            self.assertEqual('ImgEnc[' in summary,not freeze)
             for name,params in parameter_groups(model).items():
                 if 'encoder' in name or 'projection' in name:
                     if not freeze:
@@ -225,6 +230,7 @@ class GalleryTests(unittest.TestCase):
                                  qraw,vraw,torch.arange(3))
             self.assertEqual(values['itc_loss']=='disabled',frozen)
             self.assertTrue(values['total']>0)
+            self.assertIn('A[g/w/t=',values['grad_summary'])
             self.assertTrue(any(not torch.equal(before[k],p) for k,p in model.named_parameters() if k.startswith('scorer.')))
             self.assertEqual(all(torch.equal(before[k],p) for k,p in model.named_parameters() if k.startswith('backbone.')),frozen)
 

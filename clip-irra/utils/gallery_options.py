@@ -45,9 +45,10 @@ def add_gallery_args(p):
     add('gallery_seed',1,int)
     add('gallery_cache_dir','.gallery_cache',str,help='Empty string disables persistent cache')
     add('gallery_grad_clip',1.0,float)
-    p.add_argument('--log_gallery_grad',action='store_true',default=False)
+    p.add_argument('--log_gallery_grad',action='store_true',default=False,
+                   help='Append gradient diagnostics to each loss log record')
     p.add_argument('--no_log_gallery_grad',dest='log_gallery_grad',action='store_false')
-    add('gallery_grad_log_period',100,int)
+    add('gallery_grad_log_period',100,int,help='Deprecated compatibility option; use --log_period for loss and gradients')
     p.add_argument('--no_gallery_activation_checkpoint',dest='gallery_activation_checkpoint',action='store_false',default=True)
     p.add_argument('--gallery_activation_checkpoint',dest='gallery_activation_checkpoint',action='store_true')
     add('gallery_device','cuda',str,choices=['cuda','cpu'])
@@ -74,10 +75,12 @@ def resolve_gallery_args(args, p):
             args.itc_loss_weight=0.0 if args.freeze_backbone else 1.0
         if args.gallery_loss_weight is None:
             args.gallery_loss_weight=1.0 if active else 0.0
+        # Keep old CLI/YAML configs loadable; only log_period controls the cadence.
+        args.gallery_grad_log_period=args.log_period
         positive=('episode_gallery_size','episode_query_batch_size','gallery_query_batch_size',
                   'gallery_eval_query_batch_size','gallery_temperature','score_eps','gallery_cluster_size',
                   'gallery_kmeans_iters','gallery_neighbors','gallery_hidden_dim','gallery_mlp_width',
-                  'gallery_edge_dim','gallery_gate_width','gallery_chunk_size','gallery_grad_log_period',
+                  'gallery_edge_dim','gallery_gate_width','gallery_chunk_size','log_period',
                   'gallery_support_temperature','gallery_lr')
         for key in positive:
             value=getattr(args,key)
