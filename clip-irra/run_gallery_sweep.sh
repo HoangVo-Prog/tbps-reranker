@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Place in clip-irra/ (verified against f6a1284e41e316d23ae8ee6233508d72a6a323c0).
 # Usage: bash run_gallery_sweep_v3.sh A|B|AB|ALL [01 02 ... 10]
-# DRY_RUN=1 prints commands without starting training.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -13,7 +12,6 @@ if ((${#ids[@]} == 0)); then ids=(01 02 03 04 05 06 07 08 09 10); fi
 for id in "${ids[@]}"; do
     [[ "$id" =~ ^(0[1-9]|10)$ ]] || { echo "Invalid config ID: $id (use 01..10)" >&2; exit 2; }
 done
-DRY_RUN=${DRY_RUN:-0}
 
 BACKBONE_CHECKPOINT=${BACKBONE_CHECKPOINT:-/kaggle/input/models/hoanggv/clip-irra-rstp/pytorch/default/3/best.pth}
 DATASET_NAME=${DATASET_NAME:-RSTPReid}
