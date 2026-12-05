@@ -1,0 +1,331 @@
+"""Optional single-process gallery training and cross-domain evaluation.
+
+The original train.py/processor.py baseline path remains independent.
+"""
+import logging
+import os
+from pathlib import Path
+import random
+import time
+import torch
+from torch import nn
+import torch.nn.functional as F
+from model.gallery import GalleryScorer,build_context,gallery_loss
+from utils.gallery_cache import file_hash
+from utils.gallery_data import (get_records,datasets_from_records,prepare_features,
+                                prepare_context,sample_episode)
+from utils.gallery_evaluation import evaluate_features
+from utils.gradient_monitor import GradientMonitor
+
+
+class GalleryModel(nn.Module):
+    def __init__(self,backbone,args):
+        super().__init__()
+        self.backbone=backbone
+        self.scorer=GalleryScorer(args)
+        self.frozen=args.freeze_backbone
+        if self.frozen:
+            self.backbone.requires_grad_(False)
+            self.backbone.eval()
+
+    def train(self,mode=True):
+        super().train(mode)
+        if self.frozen:
+            self.backbone.eval()
+        return self
+
+    def score(self,q,v,ctx):
+        s=q @ v.T
+        return s,self.scorer(q,v,s,ctx)
+
+
+def checkpoint_state(path):
+    return torch.load(path,map_location='cpu',weights_only=False)
+
+
+def weights_from_checkpoint(state):
+    weights=state.get('model',state)
+    if weights and all(k.startswith('module.') for k in weights):
+        weights={k[7:]:v for k,v in weights.items()}
+    return weights
+
+
+def initialize_backbone(backbone,path,logger):
+    weights=weights_from_checkpoint(checkpoint_state(path))
+    if any(k.startswith('scorer.') for k in weights):
+        raise ValueError('--backbone_checkpoint expects a baseline CLIP+ITC checkpoint')
+    backbone.load_state_dict(weights,strict=True)
+    logger.info('Strict backbone initialization: %s (optimizer/scheduler not restored)',path)
+
+
+def architecture_signature(args):
+    keys=('gallery_components','gallery_hidden_dim','gallery_mlp_width','gallery_edge_dim',
+          'gallery_gate_width','pretrain_choice','img_size','stride_size','text_length')
+    return {k:list(getattr(args,k)) if k in ('gallery_components','img_size') else getattr(args,k) for k in keys}
+
+
+def validate_signature(state,args,continuation=False):
+    if state.get('gallery_architecture')!=architecture_signature(args):
+        raise ValueError('Checkpoint gallery architecture differs from requested configuration')
+    if continuation and state.get('freeze_backbone')!=args.freeze_backbone:
+        raise ValueError('Strict continuation cannot change freeze_backbone / optimizer groups')
+    if continuation and state.get('source_dataset')!=args.dataset_name:
+        raise ValueError('Strict continuation cannot change source dataset')
+
+
+def gallery_optimizer(args,model):
+    # Keep the original backbone optimizer semantics, including per-bias LR/WD.
+    groups=[]
+    for name,p in model.backbone.named_parameters():
+        if p.requires_grad:
+            bias='bias' in name
+            groups.append(dict(params=[p],lr=args.lr*(args.bias_lr_factor if bias else 1),
+                               weight_decay=args.weight_decay_bias if bias else args.weight_decay,
+                               gallery_group=False))
+    params=[p for p in model.scorer.parameters() if p.requires_grad]
+    if params:
+        groups.append(dict(params=params,lr=args.gallery_lr,weight_decay=args.gallery_weight_decay,gallery_group=True))
+    if args.optimizer=='SGD':
+        return torch.optim.SGD(groups,lr=args.lr,momentum=args.momentum)
+    if args.optimizer=='Adam':
+        return torch.optim.Adam(groups,lr=args.lr,betas=(args.alpha,args.beta),eps=1e-3)
+    if args.optimizer=='AdamW':
+        return torch.optim.AdamW(groups,lr=args.lr,betas=(args.alpha,args.beta),eps=1e-8)
+    raise ValueError(f'Unsupported optimizer: {args.optimizer}')
+
+
+def log_architecture(model,args,logger):
+    from utils.gradient_monitor import parameter_groups
+    total=sum(p.numel() for p in model.parameters())
+    trainable=sum(p.numel() for p in model.parameters() if p.requires_grad)
+    bb=sum(p.numel() for p in model.backbone.parameters() if p.requires_grad)
+    logger.info('Backbone: CLIP %s; Active components: %s; freeze=%s; mode=%s; loss=%s; normalization=%s',
+                args.pretrain_choice,','.join(args.gallery_components),args.freeze_backbone,
+                args.gallery_train_mode,args.gallery_loss_mode,args.score_norm)
+    logger.info('Total params=%d, trainable=%d, trainable backbone=%d, frozen backbone=%d, trainable gallery=%d',
+                total,trainable,bb,sum(p.numel() for p in model.backbone.parameters())-bb,trainable-bb)
+    for name,params in parameter_groups(model).items():
+        logger.info('%s params=%d (trainable=%d)',name,sum(p.numel() for p in params),
+                    sum(p.numel() for p in params if p.requires_grad))
+    logger.info('Loss weights ITC=%g gallery=%g; LR backbone=%g gallery=%g; selection R1 at gallery weight=%g',
+                args.itc_loss_weight,args.gallery_loss_weight,args.lr,args.gallery_lr,args.gallery_select_weight)
+    logger.info('Resolved configuration: %s',vars(args))
+
+
+def rng_state():
+    return dict(python=random.getstate(),torch=torch.get_rng_state(),
+                cuda=torch.cuda.get_rng_state_all() if torch.cuda.is_available() else [])
+
+
+def restore_rng(state):
+    if state:
+        random.setstate(state['python']); torch.set_rng_state(state['torch'])
+        if state['cuda'] and torch.cuda.is_available():
+            torch.cuda.set_rng_state_all(state['cuda'])
+
+
+def training_step(model,optimizer,q,v,ctx,positive_mask,args,monitor,step,do_log=False,
+                  q_raw=None,v_raw=None,paired_local=None):
+    """One actual optimization step; gallery diagnostics never mutate .grad."""
+    s,g=model.score(q,v,ctx)
+    raw=gallery_loss(s,g,positive_mask,args)
+    weighted=raw*args.gallery_loss_weight
+    total=weighted
+    itc=None
+    if args.itc_loss_weight:
+        from model.objectives import compute_itc
+        if q_raw is None or v_raw is None or paired_local is None:
+            raise ValueError('ITC needs current differentiable paired features')
+        itc=compute_itc(v_raw[paired_local],q_raw,model.backbone.logit_scale)
+        total=total+args.itc_loss_weight*itc
+    if not torch.isfinite(total) or not torch.isfinite(raw) or not torch.isfinite(g).all():
+        raise FloatingPointError('Nonfinite training loss or gallery score')
+    optimizer.zero_grad(set_to_none=True)
+    isolated=monitor.isolated(raw,g) if do_log else None
+    total.backward()
+    if do_log:
+        monitor.report(isolated,raw,args.gallery_loss_weight,step)
+    torch.nn.utils.clip_grad_norm_(model.parameters(),args.gallery_grad_clip if args.gallery_grad_clip>0 else float('inf'),error_if_nonfinite=True)
+    optimizer.step()
+    return dict(gallery_loss=raw.item(),weighted_gallery_loss=weighted.item(),
+                itc_loss=f'{itc.item():.6f}' if itc is not None else 'disabled',
+                weighted_itc_loss=f'{(args.itc_loss_weight*itc).item():.6f}' if itc is not None else 'disabled',
+                total=total.item())
+
+
+def train_gallery(args,overrides):
+    from model import build_model
+    from solver import build_lr_scheduler
+    from utils.resume import restore_training
+    from utils.checkpoint import Checkpointer
+    from utils.iotools import save_train_configs
+    from utils.logger import setup_logger
+    os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
+    if int(os.environ.get('WORLD_SIZE','1'))!=1:
+        raise ValueError('Gallery training currently supports one process/GPU only')
+    torch.manual_seed(args.gallery_seed); random.seed(args.gallery_seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(args.gallery_seed)
+    device=torch.device(args.gallery_device)
+    args.distributed=False
+    # Nanosecond suffix prevents colliding ablation directories.
+    args.output_dir=str(Path(args.output_dir)/args.dataset_name/
+                        (time.strftime('%Y%m%d_%H%M%S')+'_'+args.name+'_'+str(time.time_ns()%10**9)))
+    logger=setup_logger('CLIP-IRRA',save_dir=args.output_dir,if_train=True)
+    backbone=build_model(args)
+    if args.backbone_checkpoint and not args.resume:
+        initialize_backbone(backbone,args.backbone_checkpoint,logger)
+    if not args.freeze_backbone or device.type=='cpu':
+        # Original CLIP loader converts weights to fp16; joint optimization uses fp32.
+        backbone.float()
+    model=GalleryModel(backbone,args).to(device)
+    optimizer=gallery_optimizer(args,model)
+    scheduler=build_lr_scheduler(args,optimizer)
+    start=1; best=-float('inf'); best_epoch=None; step=0
+    frozen_id=None
+    if args.resume:
+        state=checkpoint_state(args.resume_ckpt_file)
+        validate_signature(state,args,True)
+        start=restore_training(args,model,optimizer,scheduler,overrides,logger)
+        best=state.get('best_r1',best); best_epoch=state.get('best_epoch'); step=state.get('iteration',0)
+        if state.get('gallery_select_weight') != args.gallery_select_weight:
+            logger.warning('Selection weight changed; resetting best checkpoint metric')
+            best=-float('inf'); best_epoch=None
+        frozen_id=state.get('frozen_backbone_id')
+        restore_rng(state.get('rng_state'))
+        del state
+    else:
+        logger.info('New gallery parameters initialized from scratch: %d',sum(p.numel() for p in model.scorer.parameters()))
+        if args.freeze_backbone:
+            frozen_id=file_hash(args.backbone_checkpoint)
+    if args.freeze_backbone and frozen_id is None:
+        frozen_id=file_hash(args.resume_ckpt_file)
+    # A CPU float encoder and a CUDA half encoder must not share cache keys.
+    log_architecture(model,args,logger)
+    save_train_configs(args.output_dir,args)
+    checkpointer=Checkpointer(model,optimizer,scheduler,args.output_dir,True,logger=logger)
+    records=get_records(args,args.dataset_name,'train')
+    if not records.paths or not records.captions:
+        raise ValueError('Empty source training data')
+    ip=torch.tensor(records.image_pids,dtype=torch.long)
+    qp=torch.tensor(records.query_pids,dtype=torch.long)
+    paired=torch.tensor(records.paired,dtype=torch.long)
+    logger.info('Source gallery=%d queries=%d',len(ip),len(qp))
+    if args.freeze_backbone:
+        v_all,q_all,key=prepare_features(model.backbone,args,records,args.dataset_name,'train',frozen_id,device,logger)
+        full_ctx=prepare_context(v_all,args,key,logger) if args.gallery_train_mode=='full' else None
+    else:
+        image_ds,text_ds=datasets_from_records(args,records)
+    # Preserve original split selection (default test) for source checkpoints.
+    source_split='val' if args.val_dataset=='val' else 'test'
+    eval_specs=[(args.dataset_name,source_split)]
+    if args.eval_dataset_name and args.eval_dataset_name!=args.dataset_name:
+        eval_specs.append((args.eval_dataset_name,'test'))
+    eval_records={spec:get_records(args,*spec) for spec in eval_specs}
+    frozen_eval={}
+    monitor=GradientMonitor(model,logger)
+    for epoch in range(start,args.num_epoch+1):
+        model.train(); epoch_start=time.monotonic()
+        order=torch.randperm(len(qp))
+        bsize=args.gallery_query_batch_size if args.gallery_train_mode=='full' else args.episode_query_batch_size
+        for query_idx in order.split(bsize):
+            if args.gallery_train_mode=='episodic':
+                gallery_idx,paired_local=sample_episode(paired,query_idx,len(ip),args.episode_gallery_size)
+            else:
+                gallery_idx=torch.arange(len(ip)); paired_local=paired[query_idx]
+            if args.freeze_backbone:
+                v=v_all if args.gallery_train_mode=='full' else v_all[gallery_idx.to(device)]
+                q=q_all[query_idx.to(device)]
+                q_raw=q; v_raw=v
+            else:
+                # Deterministic evaluation transforms used for both stages of gallery scoring.
+                # Encoder remains trainable; no no_grad or detached feature cache here.
+                imgs=torch.stack([image_ds[i][1] for i in gallery_idx.tolist()]).to(device)
+                tokens=torch.stack([text_ds[i][1] for i in query_idx.tolist()]).to(device)
+                v_raw=model.backbone.encode_image(imgs)
+                q_raw=model.backbone.encode_text(tokens)
+                v=F.normalize(v_raw.float(),dim=-1); q=F.normalize(q_raw.float(),dim=-1)
+            ctx=full_ctx if args.freeze_backbone and args.gallery_train_mode=='full' else build_context(v,args,args.gallery_components)
+            mask=(qp[query_idx,None]==ip[gallery_idx][None,:]).to(device)
+            step+=1
+            do_log=args.log_gallery_grad and step%args.gallery_grad_log_period==0
+            values=training_step(model,optimizer,q,v,ctx,mask,args,monitor,step,do_log,
+                                 q_raw=q_raw,v_raw=v_raw,paired_local=paired_local.to(device))
+            if step%args.log_period==0 or step==1:
+                logger.info('Epoch %d step %d: gallery_loss=%.6f weighted_gallery_loss=%.6f itc_loss=%s weighted_itc_loss=%s total=%.6f',
+                            epoch,step,values['gallery_loss'],values['weighted_gallery_loss'],
+                            values['itc_loss'],values['weighted_itc_loss'],values['total'])
+        scheduler.step()
+        logger.info('Epoch %d training time %.3fs',epoch,time.monotonic()-epoch_start)
+        improved=False
+        if epoch>=args.eval_after_epoch and epoch%args.eval_period==0:
+            model.eval()
+            for spec,rec in eval_records.items():
+                if spec not in frozen_eval:
+                    v,q,key=prepare_features(model.backbone,args,rec,*spec,frozen_id if args.freeze_backbone else None,device,logger)
+                    ctx=prepare_context(v,args,key,logger)
+                    if args.freeze_backbone:
+                        frozen_eval[spec]=(v,q,ctx)
+                else:
+                    v,q,ctx=frozen_eval[spec]
+                rows=evaluate_features(model.scorer,v,q,ctx,rec.query_pids,rec.image_pids,args,logger,epoch,spec[0],args.output_dir,split=spec[1])
+                if spec==eval_specs[0]:
+                    r1=next(values[0] for _,w,values in rows if w==args.gallery_select_weight)
+                    if r1>best:
+                        best=r1; best_epoch=epoch; improved=True
+            model.train()
+        extra=dict(epoch=epoch,iteration=step,best_r1=best,best_epoch=best_epoch,
+                   gallery_architecture=architecture_signature(args),freeze_backbone=args.freeze_backbone,
+                   source_dataset=args.dataset_name,frozen_backbone_id=frozen_id,rng_state=rng_state(),
+                   gallery_select_weight=args.gallery_select_weight)
+        if improved:
+            checkpointer.save('best',**extra)
+        checkpointer.save('last',**extra)
+    logger.info('Best source R1 %.4f at epoch %s (gallery weight %.2f)',best,best_epoch,args.gallery_select_weight)
+
+
+def test_entry():
+    import sys
+    import yaml
+    from model import build_model
+    from utils.options import get_args
+    from utils.logger import setup_logger
+    os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
+    argv=sys.argv[1:]
+    args=get_args([*argv,'--test'])
+    overrides=set(vars(args).pop('_cli_overrides'))
+    if not args.config_file:
+        raise ValueError('test.py requires --config_file')
+    with open(args.config_file,encoding='utf-8') as f:
+        saved=yaml.load(f,Loader=yaml.FullLoader)
+    if 'output_dir' not in overrides:
+        args.output_dir=saved['output_dir']
+    if args.dataset_name!=saved.get('dataset_name',args.dataset_name):
+        raise ValueError('Use --eval_dataset_name to change the target dataset; dataset_name identifies the source')
+    checkpoint=args.resume_ckpt_file or str(Path(saved['output_dir'])/'best.pth')
+    logger=setup_logger('CLIP-IRRA',save_dir=args.output_dir,if_train=False)
+    device=torch.device(args.gallery_device)
+    backbone=build_model(args)
+    state=checkpoint_state(checkpoint)
+    if args.gallery_components:
+        validate_signature(state,args)
+        model=GalleryModel(backbone,args)
+        # Match training dtype: joint checkpoints were optimized in FP32.
+        if not state.get('freeze_backbone',True) or device.type=='cpu':
+            model.backbone.float()
+        model.load_state_dict(weights_from_checkpoint(state),strict=True)
+        model.to(device).eval()
+        scorer=model.scorer; backbone=model.backbone
+        checkpoint_id=(state.get('frozen_backbone_id') if state.get('freeze_backbone') else None) or file_hash(checkpoint)
+    else:
+        if device.type=='cpu':
+            backbone.float()
+        backbone.load_state_dict(weights_from_checkpoint(state),strict=True)
+        backbone.to(device).eval(); scorer=None; checkpoint_id=None
+    epoch=state.get('epoch',0)
+    del state
+    target=args.eval_dataset_name or args.dataset_name
+    rec=get_records(args,target,'test')
+    v,q,key=prepare_features(backbone,args,rec,target,'test',checkpoint_id,device,logger)
+    ctx=prepare_context(v,args,key,logger)
+    evaluate_features(scorer,v,q,ctx,rec.query_pids,rec.image_pids,args,logger,epoch,target,args.output_dir)

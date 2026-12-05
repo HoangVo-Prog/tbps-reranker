@@ -45,6 +45,8 @@ def restore_training(args, model, optimizer, scheduler, overrides, logger):
     if len(old_groups) != len(fresh_groups):
         raise ValueError("Optimizer parameter groups do not match checkpoint")
     for old, new in zip(old_groups, fresh_groups):
+        if len(old['params']) != len(new['params']) or old.get('gallery_group', False) != new.get('gallery_group', False):
+            raise ValueError("Optimizer parameter group membership does not match checkpoint")
         if (("betas" in old) != ("betas" in new) or
                 ("betas" in old and old.get("eps") != new.get("eps"))):
             raise ValueError("Optimizer type does not match checkpoint")
@@ -54,7 +56,9 @@ def restore_training(args, model, optimizer, scheduler, overrides, logger):
     # Optimizer.load_state_dict restores hyperparameters too. Reapply explicitly
     # requested values while keeping moments and step counters intact.
     for group, fresh in zip(optimizer.param_groups, fresh_groups):
-        if overrides & {"weight_decay", "weight_decay_bias"}:
+        is_gallery = fresh.get("gallery_group", False)
+        decay_options = {"gallery_weight_decay"} if is_gallery else {"weight_decay", "weight_decay_bias"}
+        if overrides & decay_options:
             group["weight_decay"] = fresh["weight_decay"]
         if overrides & {"alpha", "beta"} and "betas" in fresh:
             group["betas"] = fresh["betas"]
@@ -67,9 +71,11 @@ def restore_training(args, model, optimizer, scheduler, overrides, logger):
         if cli in overrides:
             setattr(scheduler, attribute, fresh_schedule[attribute])
             changed = True
-    if overrides & {"lr", "bias_lr_factor"}:
-        scheduler.base_lrs = fresh_base_lrs
-        changed = True
+    for i, fresh in enumerate(fresh_groups):
+        lr_options = {"gallery_lr"} if fresh.get("gallery_group", False) else {"lr", "bias_lr_factor"}
+        if overrides & lr_options:
+            scheduler.base_lrs[i] = fresh_base_lrs[i]
+            changed = True
     if changed:
         lrs = scheduler.get_lr()
         for group, base_lr, lr in zip(optimizer.param_groups, scheduler.base_lrs, lrs):

@@ -31,6 +31,10 @@ def set_seed(seed=0):
 if __name__ == '__main__':
     args = get_args()
     overrides = set(vars(args).pop("_cli_overrides"))
+    if args.gallery_components:
+        from processor.gallery_pipeline import train_gallery
+        train_gallery(args, overrides)
+        raise SystemExit(0)
     set_seed(1+get_rank())
     name = args.name
 

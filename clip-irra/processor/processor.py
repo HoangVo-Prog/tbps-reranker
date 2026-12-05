@@ -50,6 +50,8 @@ def do_train(start_epoch, args, model, train_loader, evaluator, optimizer,
 
             ret = model(batch)
             total_loss = ret["itc_loss"]
+            if args.itc_loss_weight != 1.0:
+                total_loss = args.itc_loss_weight * total_loss
 
             batch_size = batch['images'].shape[0]
             meters['loss'].update(meter_scalar(total_loss), batch_size)

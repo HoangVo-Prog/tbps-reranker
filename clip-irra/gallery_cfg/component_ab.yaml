@@ -1,0 +1,15 @@
+# Set --dataset_name, --root_dir and --backbone_checkpoint on CLI.
+gallery_components: "A,B"
+freeze_backbone: true
+gallery_train_mode: full
+itc_loss_weight: 0.0
+gallery_loss_weight: 1.0
+optimizer: AdamW
+gallery_lr: 0.0003
+gallery_weight_decay: 0.0001
+gallery_loss_mode: random_fusion
+gallery_loss_anchor: 0.5
+gallery_temperature: 0.5
+score_norm: zscore
+gallery_select_weight: 0.5
+log_gallery_grad: true

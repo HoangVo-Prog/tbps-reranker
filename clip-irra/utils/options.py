@@ -4,6 +4,8 @@ import sys
 
 import yaml
 
+from .gallery_options import add_gallery_args, resolve_gallery_args
+
 
 def get_args(argv=None):
     parser = argparse.ArgumentParser(description="CLIP-IRRA Args", allow_abbrev=False)
@@ -72,6 +74,7 @@ def get_args(argv=None):
     parser.add_argument("--num_workers", type=int, default=8)
     parser.add_argument("--test", dest='training', default=True, action='store_false')
 
+    add_gallery_args(parser)
     argv = list(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(argv)
     # argparse has already parsed and validated explicit CLI values, including
@@ -110,5 +113,6 @@ def get_args(argv=None):
     if args.num_epoch < 1 or args.eval_period < 1 or args.log_period < 1:
         parser.error("num_epoch, eval_period and log_period must be positive")
     args.img_size = tuple(args.img_size)
+    resolve_gallery_args(args, parser)
     args._cli_overrides = sorted(overrides)
     return args
