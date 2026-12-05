@@ -1,4 +1,3 @@
-import random
 import torch
 import torch.nn.functional as F
 
@@ -46,11 +45,12 @@ def gallery_loss(global_scores, gallery_scores, positive_mask, args):
     mode = args.gallery_loss_mode
     if mode == 'gallery':
         return ce(g)
-    w = (args.train_gallery_weight if mode == 'fused'
-         else random.choice(args.train_gallery_weights))
-    loss = ce((1-w)*z + w*g)
-    if mode == 'random_fusion':
-        # Proposal's optional anchor; default 0.5.
-        a = args.gallery_loss_anchor
-        loss = a*ce(g) + (1-a)*loss
-    return loss
+    if mode == 'fused':
+        w = args.train_gallery_weight
+        return ce((1-w)*z + w*g)
+    if mode == 'full_fusion':
+        # Optional deterministic training ablation: all configured weights,
+        # with one scorer forward. w=0 is constant w.r.t. the scorer.
+        return torch.stack([ce((1-w)*z + w*g)
+                            for w in args.train_gallery_weights]).mean()
+    raise ValueError(f'Unsupported gallery loss mode: {mode}')

@@ -21,10 +21,11 @@ def add_gallery_args(p):
     add('itc_loss_weight',None,float)
     add('gallery_loss_weight',None,float)
     add('gallery_temperature',0.5,float)
-    add('gallery_loss_mode','random_fusion',str,choices=['gallery','fused','random_fusion'])
-    add('gallery_loss_anchor',0.5,float)
+    add('gallery_loss_mode','gallery',str,choices=['gallery','fused','full_fusion','random_fusion'],
+        help='gallery is ITSELF-style; full_fusion averages all training weights; random_fusion is legacy evaluation only')
+    add('gallery_loss_anchor',0.5,float,help='Deprecated; retained for loading old configurations')
     add('train_gallery_weight',0.5,float)
-    add('train_gallery_weights','0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1')
+    add('train_gallery_weights','0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1')
     add('gallery_weights','0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1')
     add('gallery_select_weight',0.5,float)
     add('score_norm','zscore',str,choices=['zscore','minmax','l2','none'])
@@ -88,7 +89,7 @@ def resolve_gallery_args(args, p):
         for key in ('gallery_loss_anchor','train_gallery_weight','gallery_select_weight'):
             if not 0<=getattr(args,key)<=1:
                 raise ValueError(f'{key} must be in [0,1]')
-        choices={'gallery_train_mode':{'full','episodic'},'gallery_loss_mode':{'gallery','fused','random_fusion'},
+        choices={'gallery_train_mode':{'full','episodic'},'gallery_loss_mode':{'gallery','fused','full_fusion','random_fusion'},
                  'score_norm':{'zscore','minmax','l2','none'},'gallery_device':{'cuda','cpu'}}
         for key,values in choices.items():
             if getattr(args,key) not in values:
@@ -114,8 +115,10 @@ def resolve_gallery_args(args, p):
                     raise ValueError('Joint training requires episodic mode (no detached full-gallery approximation)')
                 if args.gallery_loss_mode=='fused' and args.train_gallery_weight==0:
                     raise ValueError('Fused training requires positive gallery weight')
-                if args.gallery_loss_mode=='random_fusion' and any(w<=0 for w in args.train_gallery_weights):
-                    raise ValueError('Random fusion training requires positive gallery weights')
+                if args.gallery_loss_mode=='random_fusion':
+                    raise ValueError('Random fusion training was removed; use --gallery_loss_mode gallery (ITSELF-style) or full_fusion (deterministic training sweep)')
+                if args.gallery_loss_mode=='full_fusion' and not any(w>0 for w in args.train_gallery_weights):
+                    raise ValueError('Full fusion training requires at least one positive gallery weight')
                 if args.gallery_select_weight not in args.gallery_weights:
                     raise ValueError('gallery_select_weight must appear in gallery_weights')
                 if not args.resume:

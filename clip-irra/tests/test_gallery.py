@@ -230,12 +230,46 @@ class GalleryTests(unittest.TestCase):
         self.assertTrue((c3.neighbors<6).all())
 
     def test_loss_modes_and_weight_zero(self):
-        for mode in ['gallery','fused','random_fusion']:
+        for mode in ['gallery','fused','full_fusion']:
             a=args_for('A','--gallery_loss_mode',mode); v,q=features(); s=q@v.T
             m=GalleryScorer(a); g=m(q,v,s,build_context(v,a,a.gallery_components))
             raw=gallery_loss(s,g,torch.arange(len(v))[None]==torch.arange(len(q))[:,None],a)
             (raw*0).backward()
             self.assertTrue(all(p.grad is None or p.grad.count_nonzero()==0 for p in m.parameters()))
+
+    def test_deterministic_training_and_itself_eval(self):
+        from model.gallery.scores import multi_positive_ce
+        a=args_for('A')
+        self.assertEqual(a.gallery_loss_mode, 'gallery')
+        self.assertEqual(a.gallery_weights, [i/10 for i in range(11)])
+        self.assertEqual(a.train_gallery_weights, a.gallery_weights)
+        v,q=features(); s=q@v.T; m=GalleryScorer(a)
+        ctx=build_context(v,a,a.gallery_components)
+        g=m(q,v,s,ctx); mask=torch.arange(len(v))[None]==torch.arange(len(q))[:,None]
+        z=normalize_scores(s); gn=normalize_scores(g)
+        ce=lambda x: multi_positive_ce(x,mask,a.gallery_temperature)
+        torch.testing.assert_close(gallery_loss(s,g,mask,a),ce(gn))
+        a.gallery_loss_mode='full_fusion'
+        expected=torch.stack([ce((1-w)*z+w*gn) for w in a.train_gallery_weights]).mean()
+        raw=gallery_loss(s,g,mask,a)
+        torch.testing.assert_close(raw,expected)
+        torch.testing.assert_close(raw,gallery_loss(s,g,mask,a))
+        torch.testing.assert_close(torch.autograd.grad(raw,g,retain_graph=True)[0],
+                                   torch.autograd.grad(expected,g,retain_graph=True)[0])
+        with self.assertRaises(SystemExit):
+            get_args(['--gallery_components','A','--backbone_checkpoint','base.pth',
+                      '--gallery_loss_mode','random_fusion'])
+        # One model forward per query batch, never per fusion weight.
+        calls=[]
+        hook=m.register_forward_hook(lambda *args: calls.append(1))
+        a.gallery_eval_query_batch_size=2
+        gids=torch.arange(len(v))%3; qids=torch.arange(len(q))%3
+        rows=evaluate_features(m,v,q,ctx,qids,gids,a,LOGGER,1,'RSTPReid',None)
+        hook.remove()
+        self.assertEqual(len(calls),2)
+        self.assertEqual([r[0] for r in rows],['global-t2i']+
+                         [f'global+gallery({w:g})-t2i' for w in a.gallery_weights])
+        self.assertEqual(rows[0][2],rows[1][2])
 
     def test_checkpoint_and_config_precedence(self):
         with tempfile.TemporaryDirectory() as td:

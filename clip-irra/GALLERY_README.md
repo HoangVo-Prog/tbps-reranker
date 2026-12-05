@@ -225,13 +225,17 @@ snapshots; exact cross-hardware bitwise resumption is not guaranteed.
 
 The original ITC implementation is untouched. Gallery loss is uniform
 multi-positive cross-entropy (`-mean log-softmax over positives`). The
-primary configuration follows the research proposal's random-fusion training
-with a 0.5 gallery-only anchor. Use `--gallery_loss_mode gallery` for a pure
-gallery-only loss, or `fused` for fixed weight. Temperature defaults to 0.5
-for z-normalized scores, not the baseline ITC temperature 0.02. The random
-training weights default to positive values 0.1,...,1.0; weight 0 is rejected
-for fused/random gallery training. Set `--gallery_loss_anchor 0` to obtain
-only the random fused objective.
+default configuration trains the gallery score directly (`gallery`), and
+sweeps all 11 fusion weights during evaluation, following ITSELF's separation
+of training and evaluation. There is no random fusion training. The optional
+`full_fusion` mode deterministically averages multi-positive CE across all
+`train_gallery_weights` (default 0,0.1,...,1.0) using one scorer forward;
+weight zero contributes no gallery-scorer gradient. `fused` remains available
+for a fixed positive training weight. Temperature defaults to 0.5 for
+z-normalized scores, not the baseline ITC temperature 0.02. Old saved
+`random_fusion` configs remain readable for evaluation; when continuing training,
+explicitly override with `--gallery_loss_mode gallery` (objective changes).
+The old `gallery_loss_anchor` argument is deprecated and has no effect.
 
 External score normalization over the full gallery for each query:
 
@@ -316,10 +320,10 @@ comma-separated strings or YAML lists for component/weight arrays.
 | `itc_loss_weight` | auto: 0 frozen, 1 otherwise |
 | `gallery_loss_weight` | auto: 1 gallery, 0 baseline |
 | `gallery_temperature` | 0.5 |
-| `gallery_loss_mode` | `random_fusion` |
-| `gallery_loss_anchor` | 0.5 |
+| `gallery_loss_mode` | `gallery` |
+| `gallery_loss_anchor` | 0.5 (deprecated, unused) |
 | `train_gallery_weight` | 0.5 |
-| `train_gallery_weights` | 0.1,0.2,...,1.0 |
+| `train_gallery_weights` | 0,0.1,...,1.0 (`full_fusion` only) |
 | `gallery_weights` | 0,0.1,...,1.0 |
 | `gallery_select_weight` | 0.5 |
 | `score_norm` | `zscore` |
