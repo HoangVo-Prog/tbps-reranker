@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
-cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
-DATASET_NAME="${DATASET_NAME:-RSTPReid}"
-DATA_ROOT="${DATA_ROOT:-./data}"
+
+DATASET_NAME="RSTPReid"
+DATA_ROOT="./data"
 CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}" \
 python train.py \
     --name clip-irra \
@@ -11,5 +11,12 @@ python train.py \
     --dataset_name "$DATASET_NAME" \
     --loss_names itc \
     --num_epoch 60 \
-    --root_dir "$DATA_ROOT" \
-    "$@"
+    --root_dir "$DATA_ROOT" 
+
+# --continue \
+# --checkpoint path/to/best.pth \
+# --config_file path/to/configs.yaml
+
+
+# --lr-total-epochs 60
+# --eval-after-epoch 0

@@ -35,7 +35,8 @@ def do_train(start_epoch, args, model, train_loader, evaluator, optimizer,
 
     tb_writer = SummaryWriter(log_dir=args.output_dir)
 
-    best_top1 = 0.0
+    best_top1 = float("-inf")
+    best_epoch = None
 
     # train
     for epoch in range(start_epoch, num_epoch + 1):
@@ -95,10 +96,16 @@ def do_train(start_epoch, args, model, train_loader, evaluator, optimizer,
                 torch.cuda.empty_cache()
                 if best_top1 < top1:
                     best_top1 = top1
+                    best_epoch = epoch
                     arguments["epoch"] = epoch
                     checkpointer.save("best", **arguments)
+        if get_rank() == 0:
+            arguments["epoch"] = epoch
+            checkpointer.save("last", **arguments)
+        synchronize()
     if get_rank() == 0:
-        logger.info(f"best R1: {best_top1} at epoch {arguments.get('epoch', 'N/A')}")
+        logger.info(f"best R1: {best_top1} at epoch {best_epoch}")
+    tb_writer.close()
 
 
 def do_inference(model, test_img_loader, test_txt_loader):

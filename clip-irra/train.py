@@ -14,6 +14,7 @@ from solver import build_optimizer, build_lr_scheduler
 from model import build_model
 from utils.metrics import Evaluator
 from utils.options import get_args
+from utils.resume import restore_training
 from utils.comm import get_rank, synchronize
 
 
@@ -29,6 +30,7 @@ def set_seed(seed=0):
 
 if __name__ == '__main__':
     args = get_args()
+    overrides = set(vars(args).pop("_cli_overrides"))
     set_seed(1+get_rank())
     name = args.name
 
@@ -45,8 +47,6 @@ if __name__ == '__main__':
     args.output_dir = op.join(args.output_dir, args.dataset_name, f'{cur_time}_{name}')
     logger = setup_logger('CLIP-IRRA', save_dir=args.output_dir, if_train=args.training, distributed_rank=get_rank())
     logger.info("Using {} GPUs".format(num_gpus))
-    logger.info(str(args).replace(',', '\n'))
-    save_train_configs(args.output_dir, args)
 
     # get image-text pair datasets dataloader
     train_loader, val_img_loader, val_txt_loader, num_classes = build_dataloader(args)
@@ -71,7 +71,10 @@ if __name__ == '__main__':
 
     start_epoch = 1
     if args.resume:
-        checkpoint = checkpointer.resume(args.resume_ckpt_file)
-        start_epoch = checkpoint['epoch']
+        start_epoch = restore_training(args, model, optimizer, scheduler, overrides, logger)
+
+    logger.info(str(args).replace(',', '\n'))
+    if is_master:
+        save_train_configs(args.output_dir, args)
 
     do_train(start_epoch, args, model, train_loader, evaluator, optimizer, scheduler, checkpointer)
