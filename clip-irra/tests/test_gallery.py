@@ -12,7 +12,8 @@ import yaml
 from model.gallery import GalleryScorer, build_context, normalize_scores, fuse_scores, gallery_loss
 from model.gallery.context import group_argmax
 from processor.gallery_pipeline import (GalleryModel, gallery_optimizer, architecture_signature,
-                                        validate_signature, initialize_backbone, training_step)
+                                        validate_signature, initialize_backbone, training_step,
+                                        best_fusion_row, selection_protocol, restore_sweep_best)
 from utils.gallery_data import unique_train_records, sample_episode
 from utils.gallery_cache import cached, context_metadata, feature_metadata, digest
 from utils.gallery_evaluation import evaluate_features, fusion_rows, format_table
@@ -289,6 +290,50 @@ class GalleryTests(unittest.TestCase):
         self.assertEqual([r[0] for r in rows],['global-t2i']+
                          [f'global+gallery({w:g})-t2i' for w in a.gallery_weights])
         self.assertEqual(rows[0][2],rows[1][2])
+
+    def test_best_checkpoint_across_fusion_sweep(self):
+        def row(w,r1):
+            return ('global' if w is None else f'fusion-{w}',w,[r1,0,0,0,0,0])
+        a=args_for('A','--gallery_weights','0,0.2,0.9,1')
+        self.assertEqual(a.gallery_weights,[0,.2,.9,1])
+        # w=.5 need not be present; the standalone baseline duplicate is ignored.
+        epochs=[[row(None,54),row(0,54),row(.2,56),row(.9,58),row(1,57)],
+                [row(0,54),row(.2,59),row(.9,58),row(1,59)],
+                [row(0,54),row(.2,58),row(.9,59),row(1,57)]]
+        best=-float('inf'); selected=None
+        for epoch,rows in enumerate(epochs,1):
+            w,metrics=best_fusion_row(rows)
+            if metrics[0]>best:
+                best=metrics[0]; selected=(epoch,w)
+        self.assertEqual((best,selected),(59,(2,.2)))
+        self.assertEqual(best_fusion_row([row(0,60),row(1,59)])[0],0)
+        with self.assertRaises(ValueError):
+            best_fusion_row([row(None,54)])
+        with self.assertRaises(ValueError):
+            best_fusion_row([row(.2,float('nan'))])
+
+    def test_restore_best_fusion_checkpoint(self):
+        with tempfile.TemporaryDirectory() as td:
+            td=Path(td); old=td/'old'; old.mkdir()
+            a=args_for('A'); a.resume_ckpt_file=str(old/'last.pth'); a.output_dir=str(td/'new')
+            best=dict(epoch=2,best_epoch=2,best_r1=56.,best_gallery_weight=.9,
+                      gallery_selection=selection_protocol(a),model={'weight':torch.tensor([2.])})
+            last=dict(best,epoch=5,model={'weight':torch.tensor([5.])})
+            torch.save(best,old/'best.pth'); torch.save(last,old/'last.pth')
+            self.assertEqual(restore_sweep_best(last,a,LOGGER),(56.,2,.9))
+            saved=torch.load(td/'new'/'best.pth',weights_only=False)
+            torch.testing.assert_close(saved['model']['weight'],best['model']['weight'])
+            a.resume_ckpt_file=str(old/'best.pth'); a.output_dir=str(td/'from_best')
+            self.assertEqual(restore_sweep_best(best,a,LOGGER),(56.,2,.9))
+            self.assertTrue((td/'from_best'/'best.pth').is_file())
+            a.resume_ckpt_file=str(old/'last.pth'); a.output_dir=str(td/'reset')
+            legacy=dict(last); legacy.pop('gallery_selection')
+            self.assertEqual(restore_sweep_best(legacy,a,LOGGER),(-float('inf'),None,None))
+            a.val_dataset='val' if a.val_dataset=='test' else 'test'
+            self.assertEqual(restore_sweep_best(last,a,LOGGER),(-float('inf'),None,None))
+            a.val_dataset=last['gallery_selection']['split']; (old/'best.pth').unlink()
+            self.assertEqual(restore_sweep_best(last,a,LOGGER),(-float('inf'),None,None))
+            self.assertFalse((td/'reset'/'best.pth').exists())
 
     def test_checkpoint_and_config_precedence(self):
         with tempfile.TemporaryDirectory() as td:

@@ -194,13 +194,20 @@ CHECKPOINT=/path/to/source/best.pth DATA_ROOT=./data bash run_cross_domain.sh
 
 Gallery training can optionally report a second dataset at evaluation epochs
 using `--eval_dataset_name`. **Checkpoint selection still uses the source's
-original `val_dataset` split (default test), not target performance, and a
-fixed source R1 at `gallery_select_weight` (default 0.5).** No best-over-sweep
-selection is used. To avoid cross-domain leakage in research practice, do
-not tune weights or architecture using target results; for new experiments,
-consider setting `--val_dataset val` explicitly, without changing the
-legacy default protocol. Changing selection weight on continuation resets
-prior best metric rather than comparing different operating points.
+original `val_dataset` split (default test), not target performance, and the
+maximum R1 across all configured `gallery_weights` at each epoch.** Save
+`best.pth` only when that epoch's maximum exceeds the historical maximum;
+R1 ties within an epoch prefer the smaller gallery weight, and ties across
+epochs retain the earlier checkpoint. `best_r1`, `best_epoch`,
+`best_gallery_weight` and `gallery_selection` are stored in both checkpoints.
+`last.pth` always contains the latest trained model, not necessarily the best.
+`gallery_select_weight` is deprecated and ignored for checkpoint selection.
+On continuation, compatible sweep metadata and the actual historical best
+checkpoint are preserved in the new output directory. Legacy fixed-weight
+checkpoints, changed split/weights/normalization, or unavailable/mismatched
+historical best files reset best tracking with a warning. To avoid test and
+cross-domain leakage, select weights/checkpoints on `--val_dataset val`,
+then report held-out test results using the selected operating point.
 
 ### Continue training
 
@@ -330,7 +337,7 @@ comma-separated strings or YAML lists for component/weight arrays.
 | `train_gallery_weight` | 0.5 |
 | `train_gallery_weights` | 0,0.1,...,1.0 (`full_fusion` only) |
 | `gallery_weights` | 0,0.1,...,1.0 |
-| `gallery_select_weight` | 0.5 |
+| `gallery_select_weight` | 0.5 (deprecated, ignored for selection) |
 | `score_norm` | `none` (raw scores) |
 | `score_eps` | 1e-6 |
 | `gallery_num_clusters` | 0 (auto ceil(N/target size)) |

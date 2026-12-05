@@ -22,3 +22,10 @@
 
 * `--eval-after-epoch INT`: Delays validation/evaluation until the specified epoch. Useful for skipping unnecessary early evaluations while preserving the original evaluation frequency afterward.
 
+## clip-irra checkpoints
+
+```
+https://www.kaggle.com/models/hoanggv/clip-irra-cuhk
+https://www.kaggle.com/models/hoanggv/clip-irra-icfg
+https://www.kaggle.com/models/hoanggv/clip-irra-rstp
+```

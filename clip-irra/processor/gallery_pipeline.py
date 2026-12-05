@@ -3,6 +3,8 @@
 The original train.py/processor.py baseline path remains independent.
 """
 import logging
+import math
+import shutil
 import os
 from pathlib import Path
 import random
@@ -73,6 +75,58 @@ def validate_signature(state,args,continuation=False):
         raise ValueError('Strict continuation cannot change source dataset')
 
 
+def selection_protocol(args):
+    """Only comparable source-split fusion sweeps share a historical best."""
+    return dict(criterion='max_fusion_r1_v1',dataset=args.dataset_name,
+                split=args.val_dataset,weights=sorted(args.gallery_weights),
+                score_norm=args.score_norm,score_eps=args.score_eps)
+
+
+def best_fusion_row(rows):
+    # The standalone global row duplicates w=0; use only configured sweep rows.
+    candidates=[(w,values) for _,w,values in rows if w is not None]
+    if not candidates or any(not math.isfinite(values[0]) for _,values in candidates):
+        raise ValueError('Checkpoint selection requires finite fusion R1 rows')
+    # Equal R1: prefer the smaller gallery weight; across epochs keep the earlier best.
+    return max(candidates,key=lambda item:(item[1][0],-item[0]))
+
+
+def restore_sweep_best(state,args,logger):
+    empty=(-float('inf'),None,None)
+    protocol=selection_protocol(args)
+    if state.get('gallery_selection')!=protocol:
+        logger.warning('Legacy or changed checkpoint selection protocol; resetting historical best R1')
+        return empty
+    best=state.get('best_r1'); epoch=state.get('best_epoch'); weight=state.get('best_gallery_weight')
+    if epoch is None:
+        return empty
+    if best is None or not math.isfinite(best) or weight not in protocol['weights']:
+        raise ValueError('Invalid best fusion metadata in resume checkpoint')
+    # A continuation creates a new output directory. Preserve the actual best
+    # model, not just its historical metric, even if no later epoch improves.
+    resume_path=Path(args.resume_ckpt_file)
+    previous=resume_path if state.get('epoch')==epoch else resume_path.with_name('best.pth')
+    if not previous.is_file():
+        logger.warning('Historical best checkpoint missing: %s; resetting historical best R1',previous)
+        return empty
+    if previous!=resume_path:
+        old=checkpoint_state(previous)
+        if (old.get('gallery_selection')!=protocol or old.get('epoch')!=epoch
+                or old.get('best_epoch')!=epoch or old.get('best_r1')!=best
+                or old.get('best_gallery_weight')!=weight
+                or old.get('gallery_architecture')!=state.get('gallery_architecture')
+                or old.get('frozen_backbone_id')!=state.get('frozen_backbone_id')):
+            logger.warning('Historical best checkpoint metadata mismatch; resetting historical best R1')
+            return empty
+        del old
+    dest=Path(args.output_dir)/'best.pth'
+    dest.parent.mkdir(parents=True,exist_ok=True)
+    if previous.resolve()!=dest.resolve():
+        shutil.copy2(previous,dest)
+    logger.info('Restored best source R1 %.4f at epoch %s (gallery weight %g)',best,epoch,weight)
+    return best,epoch,weight
+
+
 def gallery_optimizer(args,model):
     # Keep the original backbone optimizer semantics, including per-bias LR/WD.
     groups=[]
@@ -107,8 +161,8 @@ def log_architecture(model,args,logger):
     for name,params in parameter_groups(model).items():
         logger.info('%s params=%d (trainable=%d)',name,sum(p.numel() for p in params),
                     sum(p.numel() for p in params if p.requires_grad))
-    logger.info('Loss weights ITC=%g gallery=%g; LR backbone=%g gallery=%g; selection R1 at gallery weight=%g',
-                args.itc_loss_weight,args.gallery_loss_weight,args.lr,args.gallery_lr,args.gallery_select_weight)
+    logger.info('Loss weights ITC=%g gallery=%g; LR backbone=%g gallery=%g; selection=max R1 across gallery weights %s',
+                args.itc_loss_weight,args.gallery_loss_weight,args.lr,args.gallery_lr,args.gallery_weights)
     logger.info('Resolved configuration: %s',vars(args))
 
 
@@ -181,16 +235,14 @@ def train_gallery(args,overrides):
     model=GalleryModel(backbone,args).to(device)
     optimizer=gallery_optimizer(args,model)
     scheduler=build_lr_scheduler(args,optimizer)
-    start=1; best=-float('inf'); best_epoch=None; step=0
+    start=1; best=-float('inf'); best_epoch=None; best_weight=None; step=0
     frozen_id=None
     if args.resume:
         state=checkpoint_state(args.resume_ckpt_file)
         validate_signature(state,args,True)
         start=restore_training(args,model,optimizer,scheduler,overrides,logger)
-        best=state.get('best_r1',best); best_epoch=state.get('best_epoch'); step=state.get('iteration',0)
-        if state.get('gallery_select_weight') != args.gallery_select_weight:
-            logger.warning('Selection weight changed; resetting best checkpoint metric')
-            best=-float('inf'); best_epoch=None
+        best,best_epoch,best_weight=restore_sweep_best(state,args,logger)
+        step=state.get('iteration',0)
         frozen_id=state.get('frozen_backbone_id')
         restore_rng(state.get('rng_state'))
         del state
@@ -270,18 +322,23 @@ def train_gallery(args,overrides):
                     v,q,ctx=frozen_eval[spec]
                 rows=evaluate_features(model.scorer,v,q,ctx,rec.query_pids,rec.image_pids,args,logger,epoch,spec[0],args.output_dir,split=spec[1])
                 if spec==eval_specs[0]:
-                    r1=next(values[0] for _,w,values in rows if w==args.gallery_select_weight)
+                    weight,metrics=best_fusion_row(rows)
+                    r1=metrics[0]
+                    logger.info('Epoch %d best source fusion R1 %.4f (gallery weight %g)',epoch,r1,weight)
                     if r1>best:
-                        best=r1; best_epoch=epoch; improved=True
+                        best=r1; best_epoch=epoch; best_weight=weight; improved=True
             model.train()
         extra=dict(epoch=epoch,iteration=step,best_r1=best,best_epoch=best_epoch,
                    gallery_architecture=architecture_signature(args),freeze_backbone=args.freeze_backbone,
                    source_dataset=args.dataset_name,frozen_backbone_id=frozen_id,rng_state=rng_state(),
-                   gallery_select_weight=args.gallery_select_weight)
+                   best_gallery_weight=best_weight,gallery_selection=selection_protocol(args))
         if improved:
             checkpointer.save('best',**extra)
         checkpointer.save('last',**extra)
-    logger.info('Best source R1 %.4f at epoch %s (gallery weight %.2f)',best,best_epoch,args.gallery_select_weight)
+    if best_epoch is not None:
+        logger.info('Best source R1 %.4f at epoch %s (gallery weight %g)',best,best_epoch,best_weight)
+    else:
+        logger.warning('No source evaluation completed; no best checkpoint selected')
 
 
 def test_entry():
@@ -323,6 +380,9 @@ def test_entry():
         backbone.load_state_dict(weights_from_checkpoint(state),strict=True)
         backbone.to(device).eval(); scorer=None; checkpoint_id=None
     epoch=state.get('epoch',0)
+    if state.get('best_gallery_weight') is not None:
+        logger.info('Historical source best: epoch %s, R1 %.4f, gallery weight %g',
+                    state['best_epoch'],state['best_r1'],state['best_gallery_weight'])
     del state
     target=args.eval_dataset_name or args.dataset_name
     rec=get_records(args,target,'test')

@@ -27,7 +27,7 @@ def add_gallery_args(p):
     add('train_gallery_weight',0.5,float)
     add('train_gallery_weights','0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1')
     add('gallery_weights','0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1')
-    add('gallery_select_weight',0.5,float)
+    add('gallery_select_weight',0.5,float,help='Deprecated; best checkpoint uses max R1 across gallery_weights')
     add('score_norm','none',str,choices=['zscore','minmax','l2','none'],
         help='Raw-score fusion/loss by default; other modes preserve legacy normalized scoring')
     add('score_eps',1e-6,float)
@@ -120,8 +120,6 @@ def resolve_gallery_args(args, p):
                     raise ValueError('Random fusion training was removed; use --gallery_loss_mode gallery (ITSELF-style) or full_fusion (deterministic training sweep)')
                 if args.gallery_loss_mode=='full_fusion' and not any(w>0 for w in args.train_gallery_weights):
                     raise ValueError('Full fusion training requires at least one positive gallery weight')
-                if args.gallery_select_weight not in args.gallery_weights:
-                    raise ValueError('gallery_select_weight must appear in gallery_weights')
                 if not args.resume:
                     horizon=args.lr_total_epochs if args.lr_total_epochs is not None else args.num_epoch
                     if horizon<args.num_epoch or horizon<=args.warmup_epochs:
