@@ -3,7 +3,7 @@ set -euo pipefail
 
 DATASET_NAME="RSTPReid"
 DATA_ROOT="./data"
-CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}" \
+CUDA_VISIBLE_DEVICES=0 \
 python train.py \
     --name clip-irra \
     --img_aug \
@@ -16,7 +16,6 @@ python train.py \
 # --continue \
 # --checkpoint path/to/best.pth \
 # --config_file path/to/configs.yaml
-
 
 # --lr-total-epochs 60
 # --eval-after-epoch 0
