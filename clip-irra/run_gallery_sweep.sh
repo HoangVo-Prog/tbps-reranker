@@ -94,6 +94,7 @@ run_one() {
         --log_gallery_grad --gallery_grad_log_period "$GRAD_PERIOD")
     printf '\n[%s] L=%s K=%s C=%s h=%s edge=%s width=%s\n' "$name" "$cluster" "$neighbors" "$num_clusters" "$hidden" "$edge" "$width"
     printf '%q ' "${cmd[@]}"; printf '\n'
+    "${cmd[@]}"
 }
 
 families=("$family")
