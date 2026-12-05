@@ -45,7 +45,9 @@ class GalleryScorer(nn.Module):
     def forward(self,query_features,gallery_features,global_scores,gallery_context):
         if not self.active:
             return global_scores
-        z=normalize_scores(global_scores,'zscore',self.args.score_eps)
+        # Default raw cosine scores; explicit legacy modes keep their historical input.
+        z=(global_scores.float() if self.args.score_norm=='none' else
+           normalize_scores(global_scores,'zscore',self.args.score_eps))
         v=gallery_features.float()
         ctx=gallery_context
         if ctx is None or len(ctx.clusters)!=len(v):

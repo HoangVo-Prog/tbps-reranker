@@ -24,7 +24,7 @@ EVAL_PERIOD=${EVAL_PERIOD:-1}
 VAL_DATASET=${VAL_DATASET:-test}
 SEED=${SEED:-1}
 QUERY_BATCH=${QUERY_BATCH:-64}
-EVAL_QUERY_BATCH=${EVAL_QUERY_BATCH:-4}
+EVAL_QUERY_BATCH=${EVAL_QUERY_BATCH:-64}
 EXTRACT_BATCH=${EXTRACT_BATCH:-128}
 CHUNK_SIZE=${CHUNK_SIZE:-256}
 NUM_WORKERS=${NUM_WORKERS:-4}
@@ -72,7 +72,7 @@ run_one() {
         AB:10) tag=mlp128; width=128;;
         *) echo "Invalid family/config $f:$id" >&2; exit 2;;
     esac
-    local name="sweep_${f}_${id}_${tag}_seed${SEED}"
+    local name="sweep_${f}_${id}_${tag}_raw_seed${SEED}"
     local -a cmd=("$PYTHON" train.py
         --name "$name" --output_dir "$OUTPUT_DIR"
         --dataset_name "$DATASET_NAME" --root_dir "$DATA_ROOT"
@@ -81,7 +81,7 @@ run_one() {
         --itc_loss_weight 0 --gallery_loss_weight 1
         --optimizer AdamW --gallery_lr 0.0003 --gallery_weight_decay 0.0001 --lr-total-epochs 60
         --gallery_loss_mode gallery
-        --gallery_temperature 0.5 --score_norm zscore
+        --gallery_temperature 0.5 --score_norm none
         --gallery_select_weight 0.5 --gallery_weights 0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1
         --gallery_num_clusters "$num_clusters" --gallery_cluster_size "$cluster" --gallery_kmeans_iters 20
         --gallery_neighbors "$neighbors" --gallery_hidden_dim "$hidden" --gallery_edge_dim "$edge"

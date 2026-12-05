@@ -17,7 +17,7 @@ def normalize_scores(scores, mode='zscore', eps=1e-6):
     raise ValueError(f'Unknown normalization: {mode}')
 
 
-def fuse_scores(global_scores, gallery_scores, weight, mode='zscore', eps=1e-6):
+def fuse_scores(global_scores, gallery_scores, weight, mode='none', eps=1e-6):
     if not 0 <= weight <= 1:
         raise ValueError('gallery weight must be in [0,1]')
     # Exact boundaries preserve even floating-point ties in the original ranking.
@@ -25,6 +25,8 @@ def fuse_scores(global_scores, gallery_scores, weight, mode='zscore', eps=1e-6):
         return global_scores
     if weight == 1:
         return gallery_scores
+    if mode == 'none':
+        return (1-weight)*global_scores + weight*gallery_scores
     return ((1-weight)*normalize_scores(global_scores, mode, eps)
             + weight*normalize_scores(gallery_scores, mode, eps))
 
@@ -38,8 +40,11 @@ def multi_positive_ce(scores, mask, temperature):
 
 
 def gallery_loss(global_scores, gallery_scores, positive_mask, args):
-    z = normalize_scores(global_scores, args.score_norm, args.score_eps)
-    g = normalize_scores(gallery_scores, args.score_norm, args.score_eps)
+    if args.score_norm == 'none':
+        z, g = global_scores.float(), gallery_scores.float()
+    else:
+        z = normalize_scores(global_scores, args.score_norm, args.score_eps)
+        g = normalize_scores(gallery_scores, args.score_norm, args.score_eps)
     def ce(x):
         return multi_positive_ce(x, positive_mask, args.gallery_temperature)
     mode = args.gallery_loss_mode

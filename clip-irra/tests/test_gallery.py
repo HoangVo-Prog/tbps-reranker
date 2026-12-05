@@ -126,6 +126,13 @@ class GalleryTests(unittest.TestCase):
             torch.testing.assert_close(fuse_scores(s,g,.5,mode),.5*normalize_scores(s,mode)+.5*normalize_scores(g,mode))
         rows=list(fusion_rows(s,g,a.gallery_weights,a.score_norm,a.score_eps))
         self.assertEqual(len(rows),12); self.assertIs(rows[1][2],s); self.assertIs(rows[-1][2],g)
+        for _,w,fused in rows[1:]:
+            torch.testing.assert_close(fused,(1-w)*s+w*g)
+        # Different score scales must not be standardized before raw fusion.
+        sg=torch.tensor([[.1,.2,.9]]); gg=torch.tensor([[4.,-2.,1.]])
+        torch.testing.assert_close(fuse_scores(sg,gg,.3),.7*sg+.3*gg)
+        for _,w,fused in list(fusion_rows(sg,gg,a.gallery_weights,'none',a.score_eps))[1:]:
+            torch.testing.assert_close(fused,(1-w)*sg+w*gg)
         # Compare vectorized repo metrics to original formulas using identical rankings.
         from utils.metrics import rank
         gids=torch.arange(len(v))%4; qids=torch.arange(len(q))%4
@@ -229,6 +236,17 @@ class GalleryTests(unittest.TestCase):
         self.assertEqual(len(c3.clusters),6)
         self.assertTrue((c3.neighbors<6).all())
 
+    def test_raw_scorer_residual_and_legacy(self):
+        v,q=features(); s=q@v.T
+        for mode in ('none','zscore'):
+            a=args_for('A','--score_norm',mode)
+            m=GalleryScorer(a); ctx=build_context(v,a,a.gallery_components)
+            with torch.no_grad():
+                m.head.weight.zero_(); m.head.bias.zero_()
+                g=m(q,v,s,ctx)
+            expected=s if mode=='none' else normalize_scores(s,'zscore')
+            torch.testing.assert_close(g,expected)
+
     def test_loss_modes_and_weight_zero(self):
         for mode in ['gallery','fused','full_fusion']:
             a=args_for('A','--gallery_loss_mode',mode); v,q=features(); s=q@v.T
@@ -246,7 +264,8 @@ class GalleryTests(unittest.TestCase):
         v,q=features(); s=q@v.T; m=GalleryScorer(a)
         ctx=build_context(v,a,a.gallery_components)
         g=m(q,v,s,ctx); mask=torch.arange(len(v))[None]==torch.arange(len(q))[:,None]
-        z=normalize_scores(s); gn=normalize_scores(g)
+        self.assertEqual(a.score_norm, 'none')
+        z,gn=s,g
         ce=lambda x: multi_positive_ce(x,mask,a.gallery_temperature)
         torch.testing.assert_close(gallery_loss(s,g,mask,a),ce(gn))
         a.gallery_loss_mode='full_fusion'

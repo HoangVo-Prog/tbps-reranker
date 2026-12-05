@@ -26,7 +26,7 @@ only by training supervision, episode construction, and metric computation.
 A, B, C and D share a single latent state and a single output head:
 
 ```
-z = zscore(original_scores)  # internal original-score feature, full gallery
+z = original_scores  # raw cosine scores by default (score_norm=none)
 H = A(z, V, context) if A else adapter(z)
 H = B(H, ...) if B else H
 H = C(H, ...) if C else H
@@ -231,8 +231,8 @@ of training and evaluation. There is no random fusion training. The optional
 `full_fusion` mode deterministically averages multi-positive CE across all
 `train_gallery_weights` (default 0,0.1,...,1.0) using one scorer forward;
 weight zero contributes no gallery-scorer gradient. `fused` remains available
-for a fixed positive training weight. Temperature defaults to 0.5 for
-z-normalized scores, not the baseline ITC temperature 0.02. Old saved
+for a fixed positive training weight. Temperature remains 0.5 for the gallery objective, not the baseline ITC
+temperature 0.02. Raw-score training changes the effective logit scale. Old saved
 `random_fusion` configs remain readable for evaluation; when continuing training,
 explicitly override with `--gallery_loss_mode gallery` (objective changes).
 The old `gallery_loss_anchor` argument is deprecated and has no effect.
@@ -244,14 +244,19 @@ External score normalization over the full gallery for each query:
 - `l2`: `x / max(norm_2(x), eps)`
 - `none`: identity.
 
-Internal z-scores used by A–D are always z-scores (the component formulation);
-external score normalization is configurable and shared by loss/fusion.
-For evaluation, `fused=(1-w)*Norm(global)+w*Norm(gallery)`. **w=0 is global
-only; w=1 is gallery only.** Endpoints use the raw vectors (positive affine
-normalization is rank-preserving mathematically) to preserve floating-point
-ties exactly. w=0 duplicates the global metrics directly. For each query
-batch, score matrices are evaluated once and reused at all 11 weights.
-Gallery-only still uses original scores internally through the residual.
+Default `score_norm=none`: A–D receive raw original cosine scores, the gallery
+loss receives raw gallery logits, and evaluation directly combines scores
+`fused=(1-w)*global+w*gallery` without any score-matrix normalization.
+The existing residual is retained, so this is equivalent to `global+w*head(H)`.
+Unlike ITSELF, the learned gallery score is a scalar residual, not necessarily
+a bounded cosine similarity. L2 normalization of image/text embeddings is
+unchanged. **w=0 is global only; w=1 is gallery scorer output.**
+Endpoints use raw vectors to preserve floating-point ties exactly; w=0 duplicates
+the global metrics. Each query batch is scored once and reused at all 11 weights.
+Explicit legacy `zscore`, `minmax`, and `l2` modes retain the original internal
+z-score and external loss/fusion normalization for old saved configs.
+Train new raw runs from the same original backbone checkpoint, not an old
+normalized gallery checkpoint; the frozen embedding and context caches can be reused.
 
 ITSELF-style table: `global-t2i`, `global+gallery(0)-t2i`, ...,
 `global+gallery(1)-t2i`, with R1/R5/R10/mAP/mINP/rSum at two decimals.
@@ -284,7 +289,7 @@ nonnull/zero/missing tensor counts for active components, shared head/adapter,
 image/text encoders/projections and overall gallery. No gradient report is
 collected on other iterations. Logging and nonfinite checks precede clipping.
 Frozen/disabled groups are labeled; repeated missing or zero gradients warn.
-A shared output bias has no effect after shift-invariant normalization;
+A shared output bias has no effect on raw softmax CE or shift-invariant normalization;
 empty neighborhoods can intentionally bypass B edge modules. A small initial
 head can yield small but useful gradients. No mixed-precision GradScaler is
 used in the gallery training path, so diagnostic gradients are not scaled.
@@ -326,7 +331,7 @@ comma-separated strings or YAML lists for component/weight arrays.
 | `train_gallery_weights` | 0,0.1,...,1.0 (`full_fusion` only) |
 | `gallery_weights` | 0,0.1,...,1.0 |
 | `gallery_select_weight` | 0.5 |
-| `score_norm` | `zscore` |
+| `score_norm` | `none` (raw scores) |
 | `score_eps` | 1e-6 |
 | `gallery_num_clusters` | 0 (auto ceil(N/target size)) |
 | `gallery_cluster_size` | 64 |

@@ -23,8 +23,11 @@ def fusion_rows(global_scores,gallery_scores,weights,mode,eps):
     yield 'global-t2i',None,global_scores
     if gallery_scores is None:
         return
-    z=normalize_scores(global_scores,mode,eps)
-    g=normalize_scores(gallery_scores,mode,eps)
+    if mode=='none':
+        z,g=global_scores,gallery_scores
+    else:
+        z=normalize_scores(global_scores,mode,eps)
+        g=normalize_scores(gallery_scores,mode,eps)
     for w in weights:
         # Raw endpoints ensure exact original-only and gallery-only ordering.
         fused=global_scores if w==0 else gallery_scores if w==1 else (1-w)*z+w*g

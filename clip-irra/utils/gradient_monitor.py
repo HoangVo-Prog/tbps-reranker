@@ -80,4 +80,4 @@ class GradientMonitor:
                     self.logger.warning('%s: no gallery gradient for %d logged steps; check degenerate context, initialization or score invariance',name,self.streak[name])
                 if self.missing_streak[name]>=3:
                     self.logger.warning('%s: missing gallery gradients for %d logged steps; empty evidence sets can intentionally bypass edge modules',name,self.missing_streak[name])
-        self.logger.info('A zero shared-head bias gradient is expected with shift-invariant zscore/minmax normalization; near-zero initial corrections may also yield small gradients.')
+        self.logger.info('A zero shared-head bias gradient is expected with raw softmax CE or shift-invariant zscore/minmax normalization; near-zero initial corrections may also yield small gradients.')

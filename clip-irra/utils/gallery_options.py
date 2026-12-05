@@ -28,7 +28,8 @@ def add_gallery_args(p):
     add('train_gallery_weights','0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1')
     add('gallery_weights','0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1')
     add('gallery_select_weight',0.5,float)
-    add('score_norm','zscore',str,choices=['zscore','minmax','l2','none'])
+    add('score_norm','none',str,choices=['zscore','minmax','l2','none'],
+        help='Raw-score fusion/loss by default; other modes preserve legacy normalized scoring')
     add('score_eps',1e-6,float)
     add('gallery_num_clusters',0,int)
     add('gallery_cluster_size',64,int)
