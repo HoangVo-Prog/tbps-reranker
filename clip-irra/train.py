@@ -16,16 +16,11 @@ from utils.metrics import Evaluator
 from utils.options import get_args
 from utils.resume import restore_training
 from utils.comm import get_rank, synchronize
+from utils.reproducibility import configure_reproducibility
 
 
-def set_seed(seed=0):
-    torch.manual_seed(seed)
-    torch.cuda.manual_seed(seed)
-    torch.cuda.manual_seed_all(seed)
-    np.random.seed(seed)
-    random.seed(seed)
-    torch.backends.cudnn.deterministic = True
-    torch.backends.cudnn.benchmark = True
+def set_seed(seed=0,deterministic=True):
+    configure_reproducibility(seed,deterministic)
 
 
 if __name__ == '__main__':
@@ -35,7 +30,7 @@ if __name__ == '__main__':
         from processor.gallery_pipeline import train_gallery
         train_gallery(args, overrides)
         raise SystemExit(0)
-    set_seed(1+get_rank())
+    set_seed(args.gallery_seed+get_rank(),args.deterministic)
     name = args.name
 
     num_gpus = int(os.environ["WORLD_SIZE"]) if "WORLD_SIZE" in os.environ else 1

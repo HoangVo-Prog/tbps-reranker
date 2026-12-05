@@ -43,6 +43,11 @@ def add_gallery_args(p):
     add('gallery_gate_width',32,int)
     add('gallery_chunk_size',256,int)
     add('gallery_seed',1,int)
+    group=p.add_mutually_exclusive_group()
+    group.add_argument('--deterministic',dest='deterministic',action='store_true',default=True,
+                       help='Strict deterministic PyTorch operations (default)')
+    group.add_argument('--no_deterministic',dest='deterministic',action='store_false',
+                       help='Opt out of strict deterministic training for speed')
     add('gallery_cache_dir','.gallery_cache',str,help='Empty string disables persistent cache')
     add('gallery_grad_clip',1.0,float)
     p.add_argument('--log_gallery_grad',action='store_true',default=False,

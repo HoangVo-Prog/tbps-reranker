@@ -54,18 +54,21 @@ def datasets_from_records(args, rec):
 
 @torch.no_grad()
 def extract(backbone, args, rec, device):
+    from .reproducibility import make_generator, seed_worker
     backbone.eval()
     image_ds,text_ds=datasets_from_records(args,rec)
-    def encode(ds,fn):
+    def encode(ds,fn,stream):
         loader=DataLoader(ds,batch_size=args.test_batch_size,shuffle=False,
-                          num_workers=args.num_workers,pin_memory=device.type=='cuda')
+                          num_workers=args.num_workers,pin_memory=device.type=='cuda',
+                          generator=make_generator(args.gallery_seed,0,stream),worker_init_fn=seed_worker)
         features=[]
         for _,value in loader:
             features.append(F.normalize(fn(value.to(device)).float(),dim=-1).cpu())
         if not features:
             raise ValueError('Empty image or query dataset')
         return torch.cat(features)
-    return {'V':encode(image_ds,backbone.encode_image),'Q':encode(text_ds,backbone.encode_text)}
+    return {'V':encode(image_ds,backbone.encode_image,'feature-image'),
+            'Q':encode(text_ds,backbone.encode_text,'feature-text')}
 
 
 def prepare_features(backbone,args,rec,dataset,split,checkpoint_id,device,logger):

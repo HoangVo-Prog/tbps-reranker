@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import random
 import time
+import numpy as np
 import torch
 from torch import nn
 import torch.nn.functional as F
@@ -18,6 +19,7 @@ from utils.gallery_data import (get_records,datasets_from_records,prepare_featur
                                 prepare_context,sample_episode)
 from utils.gallery_evaluation import evaluate_features
 from utils.gradient_monitor import GradientMonitor
+from utils.reproducibility import configure_reproducibility, make_generator, runtime_metadata
 
 
 class GalleryModel(nn.Module):
@@ -179,13 +181,15 @@ def log_architecture(model,args,logger):
 
 
 def rng_state():
-    return dict(python=random.getstate(),torch=torch.get_rng_state(),
+    return dict(python=random.getstate(),numpy=np.random.get_state(),torch=torch.get_rng_state(),
                 cuda=torch.cuda.get_rng_state_all() if torch.cuda.is_available() else [])
 
 
 def restore_rng(state):
     if state:
         random.setstate(state['python']); torch.set_rng_state(state['torch'])
+        if 'numpy' in state:
+            np.random.set_state(state['numpy'])
         if state['cuda'] and torch.cuda.is_available():
             torch.cuda.set_rng_state_all(state['cuda'])
 
@@ -225,12 +229,9 @@ def train_gallery(args,overrides):
     from utils.checkpoint import Checkpointer
     from utils.iotools import save_train_configs
     from utils.logger import setup_logger
-    os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
     if int(os.environ.get('WORLD_SIZE','1'))!=1:
         raise ValueError('Gallery training currently supports one process/GPU only')
-    torch.manual_seed(args.gallery_seed); random.seed(args.gallery_seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(args.gallery_seed)
+    configure_reproducibility(args.gallery_seed,args.deterministic)
     device=torch.device(args.gallery_device)
     args.distributed=False
     # Nanosecond suffix prevents colliding ablation directories.
@@ -265,6 +266,8 @@ def train_gallery(args,overrides):
         frozen_id=file_hash(args.resume_ckpt_file)
     # A CPU float encoder and a CUDA half encoder must not share cache keys.
     log_architecture(model,args,logger)
+    runtime=runtime_metadata(device)
+    logger.info('Reproducibility: seed=%s runtime=%s',args.gallery_seed,runtime)
     save_train_configs(args.output_dir,args)
     checkpointer=Checkpointer(model,optimizer,scheduler,args.output_dir,True,logger=logger)
     records=get_records(args,args.dataset_name,'train')
@@ -289,11 +292,15 @@ def train_gallery(args,overrides):
     monitor=GradientMonitor(model,logger)
     for epoch in range(start,args.num_epoch+1):
         model.train(); epoch_start=time.monotonic()
-        order=torch.randperm(len(qp))
+        # Independent streams: cache hits, evaluation and diagnostics cannot change sampling.
+        query_rng=make_generator(args.gallery_seed,epoch,'query')
+        episode_rng=make_generator(args.gallery_seed,epoch,'episode')
+        order=torch.randperm(len(qp),generator=query_rng)
         bsize=args.gallery_query_batch_size if args.gallery_train_mode=='full' else args.episode_query_batch_size
         for query_idx in order.split(bsize):
             if args.gallery_train_mode=='episodic':
-                gallery_idx,paired_local=sample_episode(paired,query_idx,len(ip),args.episode_gallery_size)
+                gallery_idx,paired_local=sample_episode(paired,query_idx,len(ip),args.episode_gallery_size,
+                                                        generator=episode_rng)
             else:
                 gallery_idx=torch.arange(len(ip)); paired_local=paired[query_idx]
             if args.freeze_backbone:
@@ -360,9 +367,9 @@ def test_entry():
     from model import build_model
     from utils.options import get_args
     from utils.logger import setup_logger
-    os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
     argv=sys.argv[1:]
     args=get_args([*argv,'--test'])
+    configure_reproducibility(args.gallery_seed,args.deterministic)
     overrides=set(vars(args).pop('_cli_overrides'))
     if not args.config_file:
         raise ValueError('test.py requires --config_file')

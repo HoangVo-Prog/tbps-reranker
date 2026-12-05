@@ -122,7 +122,8 @@ def competitive_refs(z, ctx, external):
         rows = torch.arange(n, device=z.device)
         _, second = group_argmax(z.masked_fill(best[:,c] == rows, -torch.inf), c, C)
         same = torch.where(best[:,c] == rows, second[:,c], best[:,c])
-        topc = best_scores.topk(min(C, external+1), dim=-1).indices
+        # Stable score ties prefer the smaller cluster index.
+        topc = best_scores.argsort(dim=-1,descending=True,stable=True)[:,:min(C,external+1)]
         allowed = topc[:,None,:] != c[None,:,None]
         # Sort valid external clusters first while preserving score order.
         pos = torch.arange(topc.shape[-1], device=z.device)[None,None,:].expand_as(allowed)

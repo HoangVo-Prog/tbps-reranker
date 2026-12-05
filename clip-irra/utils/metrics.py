@@ -6,13 +6,10 @@ import logging
 
 
 def rank(similarity, q_pids, g_pids, max_rank=10, get_mAP=True):
-    if get_mAP:
-        indices = torch.argsort(similarity, dim=1, descending=True)
-    else:
-        # acclerate sort with topk
-        _, indices = torch.topk(
-            similarity, k=max_rank, dim=1, largest=True, sorted=True
-        )  # q * topk
+    # Exact score ties use original gallery order; same rule for truncated ranking.
+    indices = torch.argsort(similarity, dim=1, descending=True, stable=True)
+    if not get_mAP:
+        indices = indices[:, :max_rank]
     pred_labels = g_pids[indices.cpu()]  # q * k
     matches = pred_labels.eq(q_pids.view(-1, 1))  # q * k
 

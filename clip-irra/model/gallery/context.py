@@ -86,8 +86,9 @@ def spherical_kmeans(v, count, iterations, chunk, seed, need_margin=True):
 def build_context(gallery_features, args, components):
     """Only embeddings are accepted. No identity labels or query scores.
 
-    Scope deterministic algorithms to preprocessing (not training). CUDA callers
-    must set CUBLAS_WORKSPACE_CONFIG before initializing CUDA; entry points do so.
+    Context construction is always deterministic on CUDA, including in opt-out
+    training mode. Strict training keeps deterministic algorithms enabled after
+    this function returns. Entry points configure cuBLAS before CUDA use.
     """
     was_deterministic = torch.are_deterministic_algorithms_enabled()
     was_warn_only = torch.is_deterministic_algorithms_warn_only_enabled()
@@ -120,7 +121,9 @@ def _build_context(gallery_features, args, components):
             x = v[start:start+chunk] @ v.T
             local = torch.arange(len(x), device=v.device)
             x[local, local + start] = -torch.inf
-            val, ind = x.topk(k, dim=1, sorted=True)
+            # Stable ties prefer the earlier gallery index, including at the K boundary.
+            ind = x.argsort(dim=1,descending=True,stable=True)[:,:k]
+            val = x.gather(1,ind)
             ids.append(ind)
             values.append(val)
         ctx.neighbors = torch.cat(ids)
